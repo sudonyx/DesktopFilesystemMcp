@@ -16,6 +16,7 @@ builder.Configuration["AllowedHosts"] = "localhost;127.0.0.1";
 var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
     "KyoPrep", "DesktopFilesystemMcp", "files");
 builder.Services.AddSingleton(new DemoFiles(root));
+builder.Services.AddSingleton<EditPreviews>();
 builder.Services.AddMcpServer().WithHttpTransport().WithTools<FileTools>();
 var app = builder.Build();
 app.Use(async (context, next) =>
@@ -35,13 +36,19 @@ Console.WriteLine($"Demo files: {root}");
 await app.RunAsync();
 
 [McpServerToolType]
-public sealed class FileTools(DemoFiles files)
+public sealed class FileTools(DemoFiles files, EditPreviews previews)
 {
     [McpServerTool(Name = "list_files", ReadOnly = true), Description("List up to 100 plain text files in the dedicated demo folder. Does not visit subfolders.")]
     public string[] ListFiles() => files.List();
 
     [McpServerTool(Name = "read_file", ReadOnly = true), Description("Read one UTF-8 .txt or .md file, limited to 32 KiB, from the dedicated demo folder.")]
     public Task<string> ReadFile([Description("A simple filename, such as notes.txt. Paths are not accepted.")] string name) => files.Read(name);
+
+    [McpServerTool(Name = "propose_edit", ReadOnly = true), Description("Preview an edit to an existing demo text file. Supply the exact original content from read_file and the full proposed replacement. Returns a diff, hashes and an expiring preview ID. Does not edit files or grant approval.")]
+    public Task<EditProposal> ProposeEdit(string name, string originalContent, string proposedContent) => previews.Propose(name, originalContent, proposedContent);
+
+    [McpServerTool(Name = "get_edit_proposal", ReadOnly = true), Description("Retrieve a preview by ID for ten minutes after creation, and check whether its original file has changed. No write or approval is performed.")]
+    public Task<EditProposal> GetEditProposal(string proposalId) => previews.Get(proposalId);
 
     [McpServerTool(Name = "create_file", Destructive = false), Description("Create a new UTF-8 .txt or .md file in the dedicated demo folder, limited to 32 KiB. Existing files cannot be overwritten.")]
     public async Task<string> CreateFile(string name, string content)

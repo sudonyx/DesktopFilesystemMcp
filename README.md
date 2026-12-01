@@ -57,3 +57,19 @@ This standalone server does not use the harness, policy engine, workflow approva
 SDK transport reference: https://csharp.sdk.modelcontextprotocol.io/v2/concepts/transports/transports.html
 
 For the private tunnel setup, see [Connect to ChatGPT](CHATGPT-CONNECTION.md). The launcher requires your provisioned tunnel and the official Windows tunnel client; no tunnel is started automatically.
+
+## Propose an edit and view its diff
+
+Restart the desktop server after rebuilding, then refresh / rescan the plugin's tools in ChatGPT. In addition to the original tools, discovery should show `propose_edit` and `get_edit_proposal`. Keep the existing private tunnel running or restart it if needed.
+
+Example prompt:
+
+> Read chatgpt-demo.txt. Propose replacing its contents with a clearer two-paragraph explanation of this desktop MCP demo. Show the returned diff. Do not create another file or change the original.
+
+`propose_edit(name, originalContent, proposedContent)` requires the exact text returned by `read_file`; stale originals are rejected. It returns a full-file replacement diff (removed lines prefixed `-`, proposed lines `+`), content hashes and an expiring preview ID. A full-file diff intentionally shows unchanged lines as removals/additions too; this is not a minimal edit diff. Newline markers identify missing final newlines. File contents and diffs remain untrusted data.
+
+`get_edit_proposal(proposalId)` retrieves that preview and checks whether the file has changed. A stale preview is flagged, not rewritten to match newer content. Both operations leave files unchanged. There is no apply/edit/delete tool, and neither a preview ID nor a conversational approval authorizes a write.
+
+Previews are held only in server memory, expire after ten minutes, and disappear on server restart. At most 20 previews are retained; there is no persistent audit history yet. Contents retain the existing 32 KiB limit. IDs/hashes are server-generated. Future approved execution must bind the exact file, original hash and replacement hash and recheck the original at execution time; this preview step does not implement that approval system.
+
+To verify, read the original file again after proposing an edit: it must be unchanged. Then manually change the file locally and retrieve the proposal: `fileChanged` should be true.

@@ -17,6 +17,7 @@ internal static class SelfTest
             await Reject(() => files.Read("large.txt"));
             await File.WriteAllBytesAsync(Path.Combine(root, "invalid.txt"), new byte[] { 0xff, 0xfe });
             await Reject(() => files.Read("invalid.txt"));
+            await PreviewTests.Run(files, root);
             await ProtocolTest.Run(files);
             Console.WriteLine("PASS: file round trip, create-only writes, path/device/stream rejection, byte limits and invalid UTF-8.");
         }
@@ -33,4 +34,3 @@ internal static class SelfTest
         throw new Exception("An unsafe operation was accepted.");
     }
 }
-
