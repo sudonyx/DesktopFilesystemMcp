@@ -55,3 +55,5 @@ Before connecting ChatGPT, choose and validate a supported private MCP tunnel or
 This standalone server does not use the harness, policy engine, workflow approvals or execution evidence. The model would be able to request any of these three tools inside the fixed demo scope. Adding the existing governed controller is a separate integration step; this prototype does not establish the full zero-authority architecture.
 
 SDK transport reference: https://csharp.sdk.modelcontextprotocol.io/v2/concepts/transports/transports.html
+
+For the private tunnel setup, see [Connect to ChatGPT](CHATGPT-CONNECTION.md). The launcher requires your provisioned tunnel and the official Windows tunnel client; no tunnel is started automatically.
