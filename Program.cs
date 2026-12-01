@@ -36,15 +36,17 @@ Console.WriteLine($"Demo files: {root}");
 await app.RunAsync();
 
 [McpServerToolType]
-public sealed class FileTools(DemoFiles files, EditPreviews previews)
+public sealed partial class FileTools(DemoFiles files, EditPreviews previews)
 {
     [McpServerTool(Name = "list_files", ReadOnly = true), Description("List up to 100 project-relative source, document and manifest paths recursively. Specify a relative directory to narrow the list or increase offset to page.")]
     public string[] ListFiles(string? directory = null, int offset = 0) => files.List(directory, offset);
 
-    [McpServerTool(Name = "read_file", ReadOnly = true), Description("Read one supported UTF-8 source, document or manifest by project-relative path, limited to 32 KiB, from the dedicated demo folder.")]
-    public async Task<string> ReadFile(string name, bool includeVersion = false)
+    [McpServerTool(Name = "read_file", ReadOnly = true), Description("Read one supported UTF-8 source, document or manifest by project-relative path, up to 1 MiB. Small files default to full text. For larger files or selected lines use startLine (1-based) and optional lineCount (default 100, maximum 500). Pages include the whole-file version and nextLine. Each page contains up to 32 KiB of text.")]
+    public async Task<string> ReadFile(string name, bool includeVersion = false, int? startLine = null, int? lineCount = null)
     {
         var content = await files.Read(name);
+        if (startLine.HasValue || lineCount.HasValue || Encoding.UTF8.GetByteCount(content) > DemoFiles.PageBytes)
+            return LinePage.Render(content, startLine ?? 1, lineCount ?? 100);
         return includeVersion ? System.Text.Json.JsonSerializer.Serialize(new { content, version = EditPreviews.Hash(content) }) : content;
     }
 
@@ -61,7 +63,7 @@ public sealed class FileTools(DemoFiles files, EditPreviews previews)
     [McpServerTool(Name = "get_edit_proposal", ReadOnly = true), Description("Retrieve a preview by ID for ten minutes after creation, and check whether its original file has changed. No write or approval is performed.")]
     public Task<EditProposal> GetEditProposal(string proposalId) => previews.Get(proposalId);
 
-    [McpServerTool(Name = "create_file", Destructive = false), Description("Create a new UTF-8 source, manifest or document by relative path, creating parent directories, limited to 32 KiB. Existing files cannot be overwritten.")]
+    [McpServerTool(Name = "create_file", Destructive = false), Description("Create a new UTF-8 source, manifest or document by relative path, creating parent directories, limited to 1 MiB. Existing files cannot be overwritten.")]
     public async Task<string> CreateFile(string name, string content)
     {
         await files.Create(name, content);
@@ -69,14 +71,17 @@ public sealed class FileTools(DemoFiles files, EditPreviews previews)
     }
 }
 
-public sealed class DemoFiles
+public sealed partial class DemoFiles
 {
-    public const int MaxBytes = 32 * 1024;
+    public const int MaxBytes = 1024 * 1024;
+    public const int PageBytes = 32 * 1024;
     private readonly string root;
     private static readonly UTF8Encoding Utf8 = new(false, true);
+    internal ChangeSets Sets { get; }
     public DemoFiles(string root)
     {
         this.root = Path.GetFullPath(root);
+        Sets = new ChangeSets(this);
         CheckAncestors();
         Directory.CreateDirectory(this.root);
         CheckAncestors();
@@ -164,7 +169,7 @@ public sealed class DemoFiles
             if (read == 0) break;
             count += read;
         }
-        if (count > MaxBytes) throw new IOException("File exceeds the 32 KiB read limit.");
+        if (count > MaxBytes) throw new IOException("File exceeds the 1 MiB file limit.");
         return Utf8.GetString(buffer, 0, count);
     }
     internal void Replace(string name, string expectedHash, string content)
@@ -186,7 +191,7 @@ public sealed class DemoFiles
     public async Task Create(string name, string content)
     {
         var path = Resolve(name);
-        if (Utf8.GetByteCount(content) > MaxBytes) throw new ArgumentException("Content exceeds 32 KiB.");
+        if (Utf8.GetByteCount(content) > MaxBytes) throw new ArgumentException("Content exceeds 1 MiB.");
         var bytes = Utf8.GetBytes(content);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         Resolve(name);

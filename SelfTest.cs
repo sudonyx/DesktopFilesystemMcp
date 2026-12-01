@@ -28,6 +28,20 @@ internal static class SelfTest
             }
             if (!files.List("rust").SequenceEqual(new[] { "rust/Cargo.toml", "rust/src/lib.rs" }))
                 throw new Exception("Project directory listing failed.");
+            var longSource = new string('a', 20_000) + "\r\n" + new string('b', 20_000) + "\r\nfn main() {}\n";
+            await files.Create("paged.rs", longSource);
+            var editor = new EditPreviews(files);
+            var tools = new FileTools(files, editor);
+            using var first = System.Text.Json.JsonDocument.Parse(await tools.ReadFile("paged.rs"));
+            if (first.RootElement.GetProperty("nextLine").GetInt32() != 2)
+                throw new Exception("Automatic page exceeded its byte budget.");
+            using var last = System.Text.Json.JsonDocument.Parse(await tools.ReadFile("paged.rs", startLine: 3, lineCount: 1));
+            var page = last.RootElement;
+            if (page.GetProperty("content").GetString() != "fn main() {}\n" || page.GetProperty("nextLine").ValueKind != System.Text.Json.JsonValueKind.Null)
+                throw new Exception("Wrong selected line.");
+            var targeted = await editor.Target("paged.rs", page.GetProperty("version").GetString()!, "main", "run");
+            await File.WriteAllTextAsync(Path.Combine(root, "paged.rs"), "x" + longSource);
+            await Reject(() => Task.FromResult(editor.Apply(targeted.Id)));
             await PreviewTests.Run(files, root);
             await ProtocolTest.Run(files);
             Console.WriteLine("PASS: file round trip, create-only writes, path/device/stream rejection, byte limits and invalid UTF-8.");

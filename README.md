@@ -25,8 +25,8 @@ The folder is created on startup and survives restarts. Put only fictional demo 
 | Tool | Arguments | Behaviour |
 | --- | --- | --- |
 | `list_files` | optional `directory`, `offset` | Recursively list permitted project files, 100 per page |
-| `read_file` | `name` | Strict UTF-8 text, at most 32 KiB |
-| `create_file` | `name`, `content` | New file only, at most 32 KiB; existing files fail |
+| `read_file` | `name` | Up to 1 MiB. Files over 32 KiB automatically return a page |
+| `create_file` | `name`, `content` | New file only, at most 1 MiB; existing files fail |
 
 Use relative paths such as `rust/src/lib.rs`, `rust/Cargo.toml`, `dotnet/App/App.csproj` or `dotnet/App/Program.cs`. Creating a file also creates its parent folders. C#, Rust, Python, Go, JavaScript/TypeScript, C/C++, web assets, Markdown and common text manifests are supported. Dot-prefixed entries and bin, obj, target and node_modules directories are excluded. Existing files can be changed through an edit proposal. Existing links and junctions along the directory path are rejected. This is a demo for a trusted local Windows user, not isolation against malicious processes running under that same user: another local process could change filesystem links between validation and opening a file. Do not place hard links or sensitive data in the demo folder.
 
@@ -65,3 +65,14 @@ Read the file with `read_file(name, includeVersion=true)`. Pass its version, an 
 Review the diff, then call `apply_edit(proposalId)`. The server checks the source hash and uses a staged file to replace the existing file. Edit proposals and applied receipts are stored in memory for ten minutes. Repeating an applied ID during that window returns its original receipt. All clients with tool access can request an apply. Configure write confirmation in your client if each write needs human review.
 
 For a stale-file test, preview a replacement, save a different edit in Notepad, then try to apply the original proposal. Read again and generate a fresh preview after the rejection.
+
+Use `read_file(name, startLine, lineCount)` with named arguments for a line range. Line numbers start at one. Each JSON page contains exact text including its line endings, a whole-file version, and the next line to request (null at EOF). A page defaults to 100 lines and is bounded to 500 lines and 32 KiB of text. Individual lines larger than 32 KiB cannot be returned by the line reader. A complete diff over 96 KiB requires splitting the proposed change.
+
+## Search and change sets
+
+Use `search_code` for literal case-sensitive matches. Supply an optional directory and extension. Results include path, line number and excerpt. Check the skipped-file count and truncation flag (50 matching lines or 500 files scanned) before treating results as complete.
+
+Stage a feature with `propose_change_set`. Supply a list of paths and their full proposed contents. Include the version returned by `read_file` for each existing file and omit it for a new path. Review all returned diffs. Use `get_change_set` to retrieve the review and `apply_change_set` with the ID to apply it. Proposal IDs expire after ten minutes and disappear on restart. Limit each set to 20 files, 2 MiB combined contents and 128 KiB combined diff.
+
+Apply checks every path before writing and checks again at each write. A concurrent filesystem change or disk failure during the write phase can leave a partial result. Inspect the receipt and compare disk contents against the original/proposed hashes before recovery. Before writing, the server saves the original contents (null for a new file) and reviewed paths/hashes under `.change-recovery/<id>.json` inside the dedicated folder. Recovery records persist on disk, including after successful applies, and can be removed manually after review. After a restart use this record for manual recovery. A set ID grants access to the stored operation to clients that can call the apply tool; configure client confirmation if required.
+

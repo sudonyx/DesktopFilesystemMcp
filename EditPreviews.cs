@@ -17,7 +17,7 @@ public sealed class EditPreviews(DemoFiles files, TimeProvider? clock = null)
     public async Task<EditProposal> Propose(string name, string originalContent, string proposedContent)
     {
         if (new UTF8Encoding(false, true).GetByteCount(proposedContent) > DemoFiles.MaxBytes)
-            throw new ArgumentException("Proposed content exceeds 32 KiB.");
+            throw new ArgumentException("Proposed content exceeds 1 MiB.");
         var current = await files.Read(name);
         if (!string.Equals(current, originalContent, StringComparison.Ordinal))
             throw new ArgumentException("File differs from the supplied original content. Read it again before proposing an edit.");
@@ -75,7 +75,7 @@ public sealed class EditPreviews(DemoFiles files, TimeProvider? clock = null)
         catch (IOException) { return proposal with { FileChanged = true }; }
     }
 
-    private static string Diff(string name, string before, string after)
+    internal static string Diff(string name, string before, string after)
     {
         static string[] Lines(string text) => System.Text.RegularExpressions.Regex.Matches(text, @"[^\n]*\n|[^\n]+$").Select(m => m.Value).ToArray();
         var oldLines = Lines(before);
@@ -95,6 +95,9 @@ public sealed class EditPreviews(DemoFiles files, TimeProvider? clock = null)
         for (int i = prefix; i < oldEnd; i++) Line('-', oldLines[i]);
         for (int i = prefix; i < newEnd; i++) Line('+', newLines[i]);
         for (int i = 0; i < context; i++) Line(' ', oldLines[oldEnd+i]);
-        return result.ToString();
+        var diff = result.ToString();
+        if (Encoding.UTF8.GetByteCount(diff) > 96 * 1024)
+            throw new ArgumentException("Diff exceeds 96 KiB. Propose a smaller change.");
+        return diff;
     }
 }
