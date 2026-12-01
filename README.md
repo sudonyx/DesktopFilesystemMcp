@@ -24,11 +24,11 @@ The folder is created on startup and survives restarts. Put only fictional demo 
 
 | Tool | Arguments | Behaviour |
 | --- | --- | --- |
-| `list_files` | none | Up to 100 permitted files, without visiting subfolders |
+| `list_files` | optional `directory`, `offset` | Recursively list permitted project files, 100 per page |
 | `read_file` | `name` | Strict UTF-8 text, at most 32 KiB |
 | `create_file` | `name`, `content` | New file only, at most 32 KiB; existing files fail |
 
-Names must be simple `.txt` or `.md` filenames. No paths, alternate streams, Windows device names, overwrites, deletes or command execution. Existing links and junctions along the directory path are rejected. This is a demo for a trusted local Windows user, not isolation against malicious processes running under that same user: another local process could change filesystem links between validation and opening a file. Do not place hard links or sensitive data in the demo folder.
+Use relative paths such as `rust/src/lib.rs`, `rust/Cargo.toml`, `dotnet/App/App.csproj` or `dotnet/App/Program.cs`. Creating a file also creates its parent folders. C#, Rust, Python, Go, JavaScript/TypeScript, C/C++, web assets, Markdown and common text manifests are supported. Dot-prefixed entries and bin, obj, target and node_modules directories are excluded. Existing files can be changed through an edit proposal. Existing links and junctions along the directory path are rejected. This is a demo for a trusted local Windows user, not isolation against malicious processes running under that same user: another local process could change filesystem links between validation and opening a file. Do not place hard links or sensitive data in the demo folder.
 
 Example sequence in an MCP client:
 
@@ -52,24 +52,16 @@ ChatGPT in the cloud cannot reach this loopback URL directly. No tunnel, public 
 
 Before connecting ChatGPT, choose and validate a supported private MCP tunnel or an authenticated HTTPS gateway, including the authentication method supported by the ChatGPT client. Configure accepted hosts/origins deliberately for that transport. Public reachability and authorization must be tested together. This prototype currently rejects all browser Origin headers and restricts Host to loopback names.
 
-This standalone server does not use the harness, policy engine, workflow approvals or execution evidence. The model would be able to request any of these three tools inside the fixed demo scope. Adding the existing governed controller is a separate integration step; this prototype does not establish the full zero-authority architecture.
+This standalone server does not use the harness, policy engine, workflow approvals or execution evidence. The model would be able to request the advertised tools inside the fixed demo scope. Adding the existing governed controller is a separate integration step; this prototype does not establish the full zero-authority architecture.
 
 SDK transport reference: https://csharp.sdk.modelcontextprotocol.io/v2/concepts/transports/transports.html
 
 For the private tunnel setup, see [Connect to ChatGPT](CHATGPT-CONNECTION.md). The launcher requires your provisioned tunnel and the official Windows tunnel client; no tunnel is started automatically.
 
-## Propose an edit and view its diff
+## Review and apply an edit
 
-Restart the desktop server after rebuilding, then refresh / rescan the plugin's tools in ChatGPT. In addition to the original tools, discovery should show `propose_edit` and `get_edit_proposal`. Keep the existing private tunnel running or restart it if needed.
+Read the file with `read_file(name, includeVersion=true)`. Pass its version, an exact passage and the replacement to `propose_replacement`. The passage must occur exactly once. For whole-file changes the original `propose_edit` tool also works. The diff shows the changed region with up to two surrounding lines on each side.
 
-Example prompt:
+Review the diff, then call `apply_edit(proposalId)`. The server checks the source hash and uses a staged file to replace the existing file. Edit proposals and applied receipts are stored in memory for ten minutes. Repeating an applied ID during that window returns its original receipt. All clients with tool access can request an apply. Configure write confirmation in your client if each write needs human review.
 
-> Read chatgpt-demo.txt. Propose replacing its contents with a clearer two-paragraph explanation of this desktop MCP demo. Show the returned diff. Do not create another file or change the original.
-
-`propose_edit(name, originalContent, proposedContent)` requires the exact text returned by `read_file`; stale originals are rejected. It returns a full-file replacement diff (removed lines prefixed `-`, proposed lines `+`), content hashes and an expiring preview ID. A full-file diff intentionally shows unchanged lines as removals/additions too; this is not a minimal edit diff. Newline markers identify missing final newlines. File contents and diffs remain untrusted data.
-
-`get_edit_proposal(proposalId)` retrieves that preview and checks whether the file has changed. A stale preview is flagged, not rewritten to match newer content. Both operations leave files unchanged. There is no apply/edit/delete tool, and neither a preview ID nor a conversational approval authorizes a write.
-
-Previews are held only in server memory, expire after ten minutes, and disappear on server restart. At most 20 previews are retained; there is no persistent audit history yet. Contents retain the existing 32 KiB limit. IDs/hashes are server-generated. Future approved execution must bind the exact file, original hash and replacement hash and recheck the original at execution time; this preview step does not implement that approval system.
-
-To verify, read the original file again after proposing an edit: it must be unchanged. Then manually change the file locally and retrieve the proposal: `fileChanged` should be true.
+For a stale-file test, preview a replacement, save a different edit in Notepad, then try to apply the original proposal. Read again and generate a fresh preview after the rejection.

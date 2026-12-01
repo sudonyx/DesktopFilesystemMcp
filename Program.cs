@@ -38,11 +38,22 @@ await app.RunAsync();
 [McpServerToolType]
 public sealed class FileTools(DemoFiles files, EditPreviews previews)
 {
-    [McpServerTool(Name = "list_files", ReadOnly = true), Description("List up to 100 plain text files in the dedicated demo folder. Does not visit subfolders.")]
-    public string[] ListFiles() => files.List();
+    [McpServerTool(Name = "list_files", ReadOnly = true), Description("List up to 100 project-relative source, document and manifest paths recursively. Specify a relative directory to narrow the list or increase offset to page.")]
+    public string[] ListFiles(string? directory = null, int offset = 0) => files.List(directory, offset);
 
-    [McpServerTool(Name = "read_file", ReadOnly = true), Description("Read one UTF-8 .txt or .md file, limited to 32 KiB, from the dedicated demo folder.")]
-    public Task<string> ReadFile([Description("A simple filename, such as notes.txt. Paths are not accepted.")] string name) => files.Read(name);
+    [McpServerTool(Name = "read_file", ReadOnly = true), Description("Read one supported UTF-8 source, document or manifest by project-relative path, limited to 32 KiB, from the dedicated demo folder.")]
+    public async Task<string> ReadFile(string name, bool includeVersion = false)
+    {
+        var content = await files.Read(name);
+        return includeVersion ? System.Text.Json.JsonSerializer.Serialize(new { content, version = EditPreviews.Hash(content) }) : content;
+    }
+
+    [McpServerTool(Name = "apply_edit", Destructive = true, Idempotent = true), Description("Apply the exact reviewed proposal to the file. Requires its original version.")]
+    public EditProposal ApplyEdit(string proposalId) => previews.Apply(proposalId);
+
+    [McpServerTool(Name = "propose_replacement", ReadOnly = true), Description("Preview replacing one unique passage. Obtain version with read_file(includeVersion=true). Show the diff for review.")]
+    public Task<EditProposal> ProposeReplacement(string name, string version, string findText, string replacement) =>
+        previews.Target(name, version, findText, replacement);
 
     [McpServerTool(Name = "propose_edit", ReadOnly = true), Description("Preview an edit to an existing demo text file. Supply the exact original content from read_file and the full proposed replacement. Returns a diff, hashes and an expiring preview ID. Does not edit files or grant approval.")]
     public Task<EditProposal> ProposeEdit(string name, string originalContent, string proposedContent) => previews.Propose(name, originalContent, proposedContent);
@@ -50,7 +61,7 @@ public sealed class FileTools(DemoFiles files, EditPreviews previews)
     [McpServerTool(Name = "get_edit_proposal", ReadOnly = true), Description("Retrieve a preview by ID for ten minutes after creation, and check whether its original file has changed. No write or approval is performed.")]
     public Task<EditProposal> GetEditProposal(string proposalId) => previews.Get(proposalId);
 
-    [McpServerTool(Name = "create_file", Destructive = false), Description("Create a new UTF-8 .txt or .md file in the dedicated demo folder, limited to 32 KiB. Existing files cannot be overwritten.")]
+    [McpServerTool(Name = "create_file", Destructive = false), Description("Create a new UTF-8 source, manifest or document by relative path, creating parent directories, limited to 32 KiB. Existing files cannot be overwritten.")]
     public async Task<string> CreateFile(string name, string content)
     {
         await files.Create(name, content);
@@ -76,29 +87,70 @@ public sealed class DemoFiles
             if (directory.Exists && (directory.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("Demo folder must not traverse a symbolic link or junction.");
     }
-    private string Resolve(string name)
+    private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".txt", ".md", ".cs", ".csproj", ".sln", ".slnx", ".rs", ".toml",
+        ".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".c", ".cpp", ".h", ".hpp",
+        ".html", ".css", ".json", ".yaml", ".yml", ".xml"
+    };
+    private static readonly HashSet<string> IgnoredDirectories = new(StringComparer.OrdinalIgnoreCase)
+        { "bin", "obj", "target", "node_modules" };
+    private static bool ValidSegment(string value) =>
+        System.Text.RegularExpressions.Regex.IsMatch(value, @"\A[a-zA-Z0-9_-][a-zA-Z0-9 _.-]{0,99}\z") &&
+        !value.EndsWith('.') && !value.EndsWith(' ') &&
+        !System.Text.RegularExpressions.Regex.IsMatch(value.Split('.')[0].TrimEnd(), @"\A(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])\z",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    private static bool Supported(string name) =>
+        Extensions.Contains(Path.GetExtension(name)) || name.Equals("Cargo.lock", StringComparison.OrdinalIgnoreCase);
+
+    private string Resolve(string name, bool directory = false)
     {
         CheckAncestors();
-        // A deliberately flat namespace also excludes drive paths, alternate streams and device names.
-        if (string.IsNullOrEmpty(name) || name.Length > 80 ||
-            !System.Text.RegularExpressions.Regex.IsMatch(name, @"\A[a-zA-Z0-9][a-zA-Z0-9_-]*(\.[a-zA-Z0-9_-]+)*\.(txt|md)\z") ||
-            new[] { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" }
-                .Contains(name.Split('.')[0], StringComparer.OrdinalIgnoreCase))
-            throw new ArgumentException("Use a simple .txt or .md filename containing letters, numbers, underscores or hyphens.");
-        var path = Path.Combine(root, name);
-        if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-            throw new IOException("Links cannot be accessed.");
+        if (string.IsNullOrEmpty(name) || name.Length > 240) throw new ArgumentException("Use a relative project path of at most 240 characters.");
+        var parts = name.Replace('\\', '/').Split('/');
+        var path = root;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            var part = parts[i];
+            bool folder = directory || i < parts.Length - 1;
+            if (!ValidSegment(part) || (folder ? IgnoredDirectories.Contains(part) : !Supported(part)))
+                throw new ArgumentException("Unsupported project path or file type.");
+            path = Path.Combine(path, part);
+            try
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Links cannot be accessed.");
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
         return path;
     }
-    public string[] List()
+
+    public string[] List(string? directory = null, int offset = 0)
     {
+        if (offset < 0) throw new ArgumentException("Offset must be nonnegative.");
         CheckAncestors();
-        return Directory.EnumerateFiles(root).Where(path =>
+        var start = directory is null ? root : Resolve(directory, directory: true);
+        return Walk(start).Skip(offset).Take(100).ToArray();
+    }
+
+    private IEnumerable<string> Walk(string directory)
+    {
+        foreach (var path in Directory.EnumerateFileSystemEntries(directory).Order(StringComparer.OrdinalIgnoreCase))
         {
-            try { Resolve(Path.GetFileName(path)); return true; }
-            catch (ArgumentException) { return false; }
-            catch (IOException) { return false; }
-        }).Select(Path.GetFileName).Take(100).Order(StringComparer.OrdinalIgnoreCase).ToArray()!;
+            var part = Path.GetFileName(path);
+            var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
+            if (!ValidSegment(part) || relative.Length > 240) continue;
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                if (IgnoredDirectories.Contains(part)) continue;
+                foreach (var child in Walk(path)) yield return child;
+            }
+            else if (Supported(part)) yield return relative;
+        }
     }
     public async Task<string> Read(string name)
     {
@@ -115,11 +167,29 @@ public sealed class DemoFiles
         if (count > MaxBytes) throw new IOException("File exceeds the 32 KiB read limit.");
         return Utf8.GetString(buffer, 0, count);
     }
+    internal void Replace(string name, string expectedHash, string content)
+    {
+        var path = Resolve(name);
+        var temp = Path.Combine(root, Guid.NewGuid().ToString("N") + ".tmp");
+        using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (source.Length > MaxBytes || Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(source)) != expectedHash)
+            throw new ArgumentException("File changed. Read it again and review a new proposal.");
+        using (var staged = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            try { staged.Write(Utf8.GetBytes(content)); staged.Flush(true); }
+            catch { staged.Dispose(); File.Delete(temp); throw; }
+        }
+        try { File.Replace(temp, path, null); }
+        finally { File.Delete(temp); }
+    }
+
     public async Task Create(string name, string content)
     {
         var path = Resolve(name);
         if (Utf8.GetByteCount(content) > MaxBytes) throw new ArgumentException("Content exceeds 32 KiB.");
         var bytes = Utf8.GetBytes(content);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        Resolve(name);
         await using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         await stream.WriteAsync(bytes);
     }
