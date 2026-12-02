@@ -43,7 +43,7 @@ In the intended ChatGPT workspace, open the custom MCP server / plugin creation 
 
 The prototype does not implement MCP OAuth. If the form offers an authentication choice, use **No authentication** for this private, access-controlled tunnel demonstration only. That describes the upstream MCP server, not anonymous public access to the tunnel. Review which people in the associated workspace can use the connection, keep tool confirmations enabled, and do not distribute it as a public plugin.
 
-Verify the discovered tools are the file tools, including `propose_replacement` and `apply_edit`. Then ask ChatGPT to create `chatgpt-demo.txt` containing fictional notes, read it back, and list the files. Verify the new file locally under `%LOCALAPPDATA%\KyoPrep\DesktopFilesystemMcp\files`. A second create with the same name must fail without changing the contents.
+Verify the discovered tools are the file tools, including `propose_replacement` and `apply_edit`. Then ask ChatGPT to create `chatgpt-demo.txt` containing fictional notes, read it back, and list the files. Verify the new file locally under `%LOCALAPPDATA%\DesktopFilesystemMcp\files`. A second create with the same name must fail without changing the contents.
 
 This connection proves desktop tool access independently of Codex. It does not add the existing harness policy or durable approval gates. Anyone allowed to invoke this connection can request its file tools inside the fixed demo scope.
 

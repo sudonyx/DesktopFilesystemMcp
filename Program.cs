@@ -10,7 +10,7 @@ if (args.SequenceEqual(new[] { "--self-test" }))
 }
 
 var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-    "KyoPrep", "DesktopFilesystemMcp", "files");
+    "DesktopFilesystemMcp", "files");
 bool requireReview = false;
 string? approve = null;
 for (int i = 0; i < args.Length; i++)

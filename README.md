@@ -15,7 +15,7 @@ The server listens only at `http://127.0.0.1:5290/mcp` (Streamable HTTP). Stop w
 Without a workspace argument, files live under:
 
 ```text
-%LOCALAPPDATA%\KyoPrep\DesktopFilesystemMcp\files
+%LOCALAPPDATA%\DesktopFilesystemMcp\files
 ```
 
 To use an existing project, pass its absolute path at startup:
