@@ -75,6 +75,29 @@ internal static class SelfTest
             if (File.Exists(Path.Combine(root,"created.rs")) || await files.Read("hello.txt")!="Fictional demo data")
                 throw new Exception("Inverse did not restore originals.");
             Console.WriteLine("PASS: restart, targeted revision, carry-forward, revert conflict and successful restore.");
+            var guarded = new DemoFiles(root, db, requireReview:true);
+            var guardedTools = new FileTools(guarded,new EditPreviews(guarded));
+            async Task MustRequireReview(Func<Task> call)
+            {
+                try { await call(); }
+                catch (ModelContextProtocol.McpException) { return; }
+                throw new Exception("Write bypassed review.");
+            }
+            await MustRequireReview(()=>guardedTools.CreateFile("gate.cs","new"));
+            var edit = await guardedTools.ProposeEdit("hello.txt","Fictional demo data","changed");
+            await MustRequireReview(()=>Task.FromResult(guardedTools.ApplyEdit(edit.Id)));
+            var set = await guarded.Sets.Propose([new FileChange("gate.cs","first")]);
+            await MustRequireReview(()=>guardedTools.ApplyChangeSet(set.Id));
+            guarded.Sets.ApproveLocally(set);
+            var updated = await guarded.Sets.Propose([new FileChange("gate.cs","second",EditPreviews.Hash("first"))],set.Id);
+            await MustRequireReview(()=>guardedTools.ApplyChangeSet(updated.Id));
+            guarded.CheckNew("gate.cs");
+            new DemoFiles(root,db).Sets.ApproveLocally(updated);
+            await guardedTools.ApplyChangeSet(updated.Id);
+            if (await guarded.Read("gate.cs")!="second") throw new Exception("Approved revision not applied.");
+            var revert = await guarded.Sets.Revert(updated.Id);
+            await MustRequireReview(()=>guardedTools.ApplyChangeSet(revert.Id));
+            Console.WriteLine("PASS: required review for creates, edits, revisions and reverts; independent operator approval.");
             await PreviewTests.Run(files, root);
             await ProtocolTest.Run(files);
             Console.WriteLine("PASS: file round trip, create-only writes, path/device/stream rejection, byte limits and invalid UTF-8.");

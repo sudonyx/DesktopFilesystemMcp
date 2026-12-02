@@ -220,6 +220,18 @@ internal sealed partial class ChangeSets(DemoFiles files, string store)
         return entry.Review with { Verification = entry.LastCheck };
     }
 
+    private static string ApprovalDigest(SetReview review) =>
+        EditPreviews.Hash(JsonSerializer.Serialize(new { review.Id, review.ExpiresAt, review.Files }));
+
+    internal void ApproveLocally(SetReview inspected)
+    {
+        var current = Lookup(inspected.Id).Review;
+        var digest = ApprovalDigest(inspected);
+        if (current.Status != "Pending" || ApprovalDigest(current) != digest)
+            throw new InvalidOperationException("Revision is no longer available for approval.");
+        File.WriteAllText(Path.Combine(store, current.Id + ".approval"), digest);
+    }
+
     public async Task<SetReview> Apply(string id)
     {
         await applying.WaitAsync();
@@ -228,6 +240,12 @@ internal sealed partial class ChangeSets(DemoFiles files, string store)
             Entry entry;
             lock (gate) entry = Lookup(id);
             if (entry.Review.Status != "Pending") return entry.Review;
+            if (files.RequireReview)
+            {
+                var approval = Path.Combine(store, id + ".approval");
+                if (!File.Exists(approval) || File.ReadAllText(approval) != ApprovalDigest(entry.Review))
+                    throw new ModelContextProtocol.McpException("Local approval required for change set " + id + ". Ask the operator to run --approve for this workspace and revision.");
+            }
             foreach (var change in entry.Changes) await Check(change);
             
             var written = new List<string>();

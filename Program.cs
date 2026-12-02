@@ -3,34 +3,53 @@ using System.Net;
 using System.Text;
 using ModelContextProtocol.Server;
 
-if (args.Contains("--self-test"))
+if (args.SequenceEqual(new[] { "--self-test" }))
 {
     await SelfTest.Run();
     return;
 }
 
-var builder = WebApplication.CreateBuilder(args);
-// This prototype deliberately cannot be published by changing ASPNETCORE_URLS.
-builder.WebHost.UseUrls("http://127.0.0.1:5290");
-builder.Configuration["AllowedHosts"] = "localhost;127.0.0.1";
-string root;
-if (args.Length == 0)
+var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+    "KyoPrep", "DesktopFilesystemMcp", "files");
+bool requireReview = false;
+string? approve = null;
+for (int i = 0; i < args.Length; i++)
 {
-    root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "KyoPrep", "DesktopFilesystemMcp", "files");
+    if (args[i] == "--require-review") requireReview = true;
+    else if (args[i] == "--workspace" && i + 1 < args.Length && Path.IsPathFullyQualified(args[i+1]) && Directory.Exists(args[i+1]))
+        root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(args[++i]));
+    else if (args[i] == "--approve" && i + 1 < args.Length && Guid.TryParseExact(args[i+1], "N", out _))
+        approve = args[++i];
+    else
+    {
+        Console.Error.WriteLine("Usage: DesktopFilesystemMcp [--workspace <existing absolute directory>] [--require-review | --approve <change-set-id>]");
+        Environment.ExitCode = 2;
+        return;
+    }
 }
-else if (args.Length == 2 && args[0] == "--workspace" &&
-    Path.IsPathFullyQualified(args[1]) && Directory.Exists(args[1]))
+var files = new DemoFiles(root, requireReview: requireReview);
+if (approve != null)
 {
-    root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(args[1]));
-}
-else
-{
-    Console.Error.WriteLine("Usage: DesktopFilesystemMcp [--workspace <existing absolute directory>]");
-    Environment.ExitCode = 2;
+    var review = files.Sets.Get(approve);
+    if (review.Status != "Pending") throw new InvalidOperationException("Only a pending revision can be approved.");
+    Console.WriteLine($"Workspace: {root}\nRevision: {review.Id}\nExpires: {review.ExpiresAt:u}");
+    foreach (var file in review.Files)
+    {
+        Console.WriteLine($"{file.Operation} {file.Name}");
+        foreach (var line in file.Diff.Split('\n'))
+            Console.WriteLine(string.Concat(line.Select(c => char.IsControl(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format ? $"\\u{(int)c:X4}" : c.ToString())));
+    }
+    Console.Write("Type APPROVE to allow this exact revision: ");
+    if (Console.ReadLine() != "APPROVE") { Console.WriteLine("Cancelled."); return; }
+    files.Sets.ApproveLocally(review);
+    Console.WriteLine("Approved. The server can now apply this change-set ID.");
     return;
 }
-builder.Services.AddSingleton(new DemoFiles(root));
+var builder = WebApplication.CreateBuilder();
+builder.WebHost.UseUrls("http://127.0.0.1:5290");
+builder.Configuration["AllowedHosts"] = "localhost;127.0.0.1";
+Console.WriteLine($"Local review required: {requireReview}");
+builder.Services.AddSingleton(files);
 builder.Services.AddSingleton<EditPreviews>();
 builder.Services.AddMcpServer().WithHttpTransport().WithTools<FileTools>();
 var app = builder.Build();
@@ -66,7 +85,7 @@ public sealed partial class FileTools(DemoFiles files, EditPreviews previews)
     }
 
     [McpServerTool(Name = "apply_edit", Destructive = true, Idempotent = true), Description("Apply the exact reviewed proposal to the file. Requires its original version.")]
-    public EditProposal ApplyEdit(string proposalId) => previews.Apply(proposalId);
+    public EditProposal ApplyEdit(string proposalId) { files.CheckDirectWrite(); return previews.Apply(proposalId); }
 
     [McpServerTool(Name = "propose_replacement", ReadOnly = true), Description("Preview replacing one unique passage. Obtain version with read_file(includeVersion=true). Show the diff for review.")]
     public Task<EditProposal> ProposeReplacement(string name, string version, string findText, string replacement) =>
@@ -81,6 +100,7 @@ public sealed partial class FileTools(DemoFiles files, EditPreviews previews)
     [McpServerTool(Name = "create_file", Destructive = false), Description("Create a new UTF-8 source, manifest or document by relative path, creating parent directories, limited to 1 MiB. Existing files cannot be overwritten.")]
     public async Task<string> CreateFile(string name, string content)
     {
+        files.CheckDirectWrite();
         await files.Create(name, content);
         return $"Created {name}";
     }
@@ -93,8 +113,14 @@ public sealed partial class DemoFiles
     private readonly string root;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     internal ChangeSets Sets { get; }
-    public DemoFiles(string root, string? testStore = null)
+    internal bool RequireReview { get; }
+    internal void CheckDirectWrite()
     {
+        if (RequireReview) throw new ModelContextProtocol.McpException("Local review is required. Stage this file with propose_change_set and ask the operator to approve the revision.");
+    }
+    public DemoFiles(string root, string? testStore = null, bool requireReview = false)
+    {
+        RequireReview = requireReview;
         this.root = Path.GetFullPath(root);
         var workspaceKey = EditPreviews.Hash(Path.TrimEndingDirectorySeparator(this.root).ToUpperInvariant());
         Sets = new ChangeSets(this, testStore ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
