@@ -21,7 +21,7 @@ internal static class ProtocolTest
             await using var transport = new HttpClientTransport(new() { Endpoint = new Uri(address + "/mcp") });
             await using var client = await McpClient.CreateAsync(transport);
             var tools = await client.ListToolsAsync();
-            if (!tools.Select(tool => tool.Name).Order().SequenceEqual(new[] { "apply_change_set", "apply_edit", "check_change_set", "complete_step", "create_file", "get_change_set", "get_edit_proposal", "get_next_step", "list_files", "propose_change_set", "propose_edit", "propose_replacement", "read_file", "search_code", "start_workflow" }))
+            if (!tools.Select(tool => tool.Name).Order().SequenceEqual(new[] { "apply_change_set", "apply_edit", "check_change_set", "complete_step", "create_file", "get_change_set", "get_edit_proposal", "get_next_step", "list_files", "propose_change_set", "propose_edit", "propose_replacement", "propose_revert", "read_file", "search_code", "start_workflow" }))
                 throw new Exception("Unexpected discovery contract.");
             var created = await client.CallToolAsync("create_file", new Dictionary<string, object?> { ["name"] = "protocol.txt", ["content"] = "MCP round trip" });
             var read = await client.CallToolAsync("read_file", new Dictionary<string, object?> { ["name"] = "protocol.txt" });
@@ -82,6 +82,7 @@ internal static class ProtocolTest
                     var view = files.Complete(workflowId,"verify",2,"Recorded actual check",null);
                     if (view.StepId != (expected == "Passed" ? "review" : "stage") || view.History.Last().CheckStatus != expected)
                         throw new Exception("Workflow ignored real verification result.");
+                    if (files.Sets.Get(proposal.Id).Verification?.SnapshotHash != fields["snapshotHash"].GetString()) throw new Exception("Persisted verification mismatch.");
                     files.CheckNew(path);
                     return fields["diagnostics"].GetString()!;
                 }
@@ -114,4 +115,3 @@ internal static class ProtocolTest
         finally { await app.StopAsync(); }
     }
 }
-

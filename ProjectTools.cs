@@ -3,9 +3,10 @@ using System.Text;
 using System.Text.Json;
 using ModelContextProtocol.Server;
 
-public sealed record FileChange(string Name, string Content, string? OriginalVersion = null);
+public sealed record FileChange(string Name, string? Content = null, string? OriginalVersion = null, Replacement[]? Replacements = null);
+public sealed record Replacement(string FindText, string ReplacementText);
 public sealed record ReviewedFile(string Name, string Operation, string? OriginalVersion, string ProposedVersion, string Diff);
-public sealed record SetReview(string Id, DateTimeOffset ExpiresAt, string Status, ReviewedFile[] Files, string[] Written);
+public sealed record SetReview(string Id, DateTimeOffset ExpiresAt, string Status, ReviewedFile[] Files, string[] Written, string? RevisionOf = null, string? Reverts = null, CheckResult? Verification = null, string[]? RevisionDiffs = null, string? SupersededBy = null);
 public sealed record SearchHit(string Name, int Line, string Excerpt);
 public sealed record SearchPage(List<SearchHit> Matches, int FilesSkipped, bool Truncated);
 
@@ -15,8 +16,11 @@ public sealed partial class FileTools
     public Task<SearchPage> SearchCode(string query, string? directory = null, string? extension = null, CancellationToken cancellationToken = default)
         => files.Search(query, directory, extension, cancellationToken);
 
-    [McpServerTool(Name = "propose_change_set", ReadOnly = true), Description("Stage 1-20 complete UTF-8 file contents together. Omit originalVersion for a new file; for edits supply the whole-file hash from read_file. Returns a diff for each file. Show all changes for review.")]
-    public Task<SetReview> ProposeChangeSet(FileChange[] changes) => files.Sets.Propose(changes);
+    [McpServerTool(Name = "propose_change_set", ReadOnly = true), Description("Stage creates with content; edits require originalVersion and either content or ordered unique replacements. To revise a pending proposal pass revisionOf: untouched files carry forward and replacements target staged text. For a revised path provide its staged hash as originalVersion. Review the new ID and run its checks.")]
+    public Task<SetReview> ProposeChangeSet(FileChange[] changes, string? revisionOf = null) => files.Sets.Propose(changes, revisionOf);
+
+    [McpServerTool(Name="propose_revert", ReadOnly=true), Description("Preview an inverse change set for an applied ID. Includes removing files it created. Later edits cause a conflict. Review and apply the returned proposal separately.")]
+    public Task<SetReview> ProposeRevert(string id) => files.Sets.Revert(id);
 
     [McpServerTool(Name = "get_change_set", ReadOnly = true), Description("Show stored change set, diffs, status and paths written.")]
     public SetReview GetChangeSet(string id) => files.Sets.Get(id);
@@ -76,42 +80,96 @@ public sealed partial class DemoFiles
     }
 }
 
-internal sealed partial class ChangeSets(DemoFiles files)
+internal sealed partial class ChangeSets(DemoFiles files, string store)
 {
     private sealed record Entry(SetReview Review, FileChange[] Changes, string?[] Originals, CheckResult? LastCheck = null);
-    private readonly Dictionary<string, Entry> entries = new();
+
     private readonly object gate = new();
     private readonly SemaphoreSlim applying = new(1);
 
-    public async Task<SetReview> Propose(FileChange[] changes)
+    public async Task<SetReview> Propose(FileChange[] changes, string? revisionOf = null)
     {
+        Entry? parent = revisionOf == null ? null : Lookup(revisionOf);
+        if (parent != null && parent.Review.Status != "Pending") throw new ArgumentException("Only pending proposals can be revised.");
         if (changes.Length is < 1 or > 20) throw new ArgumentException("Stage 1 to 20 files.");
-        var names = changes.Select(c => c.Name.Replace('\\','/')).ToArray();
-        if (names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Length ||
-            names.Any(n => names.Any(m => m.StartsWith(n + "/", StringComparison.OrdinalIgnoreCase))))
-            throw new ArgumentException("Conflicting paths within change set.");
+        var merged = parent?.Changes.ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase) ?? new(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var deltas = new List<string>();
+        foreach (var input in changes)
+        {
+            var change = input with { Name = input.Name.Replace('\\','/') };
+            if (!seen.Add(change.Name)) throw new ArgumentException("Duplicate path.");
+            merged.TryGetValue(change.Name, out var old);
+            string? baseline;
+            if (old == null) baseline = await Check(change);
+            else
+            {
+                baseline = old.Content ?? throw new ArgumentException("Cannot revise a proposed removal.");
+                if (change.OriginalVersion != EditPreviews.Hash(baseline)) throw new ArgumentException("Supply the staged version for " + change.Name);
+            }
+            string content;
+            if (change.Content != null && change.Replacements == null) content = change.Content;
+            else if (change.Content == null && change.Replacements is { Length: > 0 and <= 50 } replacements && baseline != null)
+            {
+                content = baseline;
+                foreach (var patch in replacements)
+                {
+                    var i = content.IndexOf(patch.FindText, StringComparison.Ordinal);
+                    if (patch.FindText.Length == 0 || i < 0 || content.IndexOf(patch.FindText,i+1,StringComparison.Ordinal) >= 0)
+                        throw new ArgumentException("Replacement must match one unique passage: " + change.Name);
+                    content = content.Remove(i,patch.FindText.Length).Insert(i,patch.ReplacementText);
+                    if (content.Length > DemoFiles.MaxBytes) throw new ArgumentException("Replacement too large.");
+                }
+            }
+            else throw new ArgumentException("Specify content or unique replacements for an existing file.");
+            merged[change.Name] = new(change.Name,content,old == null ? change.OriginalVersion : old.OriginalVersion);
+            if (parent != null) deltas.Add(EditPreviews.Diff(change.Name,baseline ?? "",content));
+        }
+        return await Stage(merged.Values.ToArray(), revisionOf, null, deltas.ToArray());
+    }
+
+    public async Task<SetReview> Revert(string id)
+    {
+        var source = Lookup(id);
+        if (source.Review.Status != "Applied") throw new ArgumentException("Only a successfully applied set can be reverted.");
+        var inverse = source.Changes.Select((c,i) => new FileChange(c.Name,source.Originals[i],c.Content == null ? null : EditPreviews.Hash(c.Content))).ToArray();
+        return await Stage(inverse,null,id,[]);
+    }
+
+    private async Task<SetReview> Stage(FileChange[] changes,string? parent,string? reverts,string[] deltas)
+    {
+        if (changes.Length > 20 || changes.Any(c => changes.Any(other => other.Name.StartsWith(c.Name+"/",StringComparison.OrdinalIgnoreCase))))
+            throw new ArgumentException("Too many files or conflicting paths.");
         var reviewed = new List<ReviewedFile>();
         var originals = new List<string?>();
-        int diffBytes = 0, totalBytes = 0;
+        int bytes = 0, diffBytes = 0;
         foreach (var change in changes)
         {
-            int bytes = new UTF8Encoding(false,true).GetByteCount(change.Content);
-            if (bytes > DemoFiles.MaxBytes || (totalBytes += bytes) > 2 * DemoFiles.MaxBytes)
-                throw new ArgumentException("Size limit: 1 MiB per file, 2 MiB per change set.");
-            string? original = await Check(change);
-            if (original == change.Content) throw new ArgumentException($"Unchanged file: {change.Name}");
-            string diff = EditPreviews.Diff(change.Name, original ?? "", change.Content);
-            if ((diffBytes += Encoding.UTF8.GetByteCount(diff)) > 128 * 1024) throw new ArgumentException("Change set diff exceeds 128 KiB.");
-            reviewed.Add(new(change.Name, original == null ? "Create" : "Edit", change.OriginalVersion, EditPreviews.Hash(change.Content), diff));
+            var content = change.Content ?? "";
+            int size = new UTF8Encoding(false,true).GetByteCount(content);
+            if (size > DemoFiles.MaxBytes || (bytes += size) > 2 * DemoFiles.MaxBytes) throw new ArgumentException("Change set exceeds size limits.");
+            var original = await Check(change);
+            if (original == change.Content) throw new ArgumentException("Unchanged file: "+change.Name);
+            var diff = EditPreviews.Diff(change.Name,original ?? "",content);
+            if ((diffBytes += Encoding.UTF8.GetByteCount(diff)) > 128*1024) throw new ArgumentException("Change set diff exceeds 128 KiB.");
+            reviewed.Add(new(change.Name,change.Content == null ? "Remove" : original == null ? "Create" : "Edit",change.OriginalVersion,EditPreviews.Hash(content),diff));
             originals.Add(original);
         }
-        var review = new SetReview(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow.AddMinutes(10), "Pending", reviewed.ToArray(), []);
-        lock (gate)
+        var review = new SetReview(Guid.NewGuid().ToString("N"),DateTimeOffset.UtcNow.AddDays(7),"Pending",reviewed.ToArray(),[],parent,reverts,null,deltas);
+        await applying.WaitAsync();
+        try
         {
-            foreach (var key in entries.Where(e => e.Value.Review.ExpiresAt <= DateTimeOffset.UtcNow && e.Value.Review.Status != "Applying").Select(e => e.Key).ToArray()) entries.Remove(key);
-            if (entries.Count >= 20) throw new ArgumentException("Change set limit reached.");
-            entries.Add(review.Id, new(review, changes, originals.ToArray()));
+            lock (gate)
+            {
+                Prune();
+                var previous = parent == null ? null : Lookup(parent);
+                if (previous != null && previous.Review.Status != "Pending")
+                    throw new ArgumentException("Parent proposal is no longer pending.");
+                Save(new(review,changes,originals.ToArray()));
+                if (previous != null) Save(previous with { Review = previous.Review with { Status="Superseded", SupersededBy=review.Id } });
+            }
         }
+        finally { applying.Release(); }
         return review;
     }
     private async Task<string?> Check(FileChange c)
@@ -121,9 +179,46 @@ internal sealed partial class ChangeSets(DemoFiles files)
         if (EditPreviews.Hash(content) != c.OriginalVersion) throw new ArgumentException($"Version conflict: {c.Name}");
         return content;
     }
-    private Entry Lookup(string id) => entries.TryGetValue(id, out var e) && e.Review.ExpiresAt > DateTimeOffset.UtcNow
-        ? e : throw new ArgumentException("Change set missing or expired.");
-    public SetReview Get(string id) { lock (gate) return Lookup(id).Review; }
+    private Entry Lookup(string id)
+    {
+        if (!Guid.TryParseExact(id,"N",out _)) throw new ArgumentException("Invalid change set ID.");
+        var path = Path.Combine(store,id+".json");
+        if (!File.Exists(path)) throw new ArgumentException("Change set missing or expired.");
+        using var input = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read | FileShare.Delete);
+        var entry = JsonSerializer.Deserialize<Entry>(input) ?? throw new IOException("Invalid change set record.");
+        if (entry.Review.ExpiresAt <= DateTimeOffset.UtcNow) throw new ArgumentException("Change set expired.");
+        if (entry.Review.Status == "Applying") entry = entry with { Review = entry.Review with {Status="RecoveryRequired"} };
+        return entry;
+    }
+
+    private void Prune()
+    {
+        Directory.CreateDirectory(store);
+        foreach (var path in Directory.EnumerateFiles(store,"*.json"))
+            if (File.GetLastWriteTimeUtc(path) < DateTime.UtcNow.AddDays(-7)) File.Delete(path);
+    }
+
+    private void Save(Entry entry)
+    {
+        var path = Path.Combine(store,entry.Review.Id+".json");
+        var temp = path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try
+        {
+            using (var output = new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            {
+                JsonSerializer.Serialize(output,entry);
+                output.Flush(true);
+            }
+            File.Move(temp,path,true);
+        }
+        finally { File.Delete(temp); }
+    }
+
+    public SetReview Get(string id)
+    {
+        var entry = Lookup(id);
+        return entry.Review with { Verification = entry.LastCheck };
+    }
 
     public async Task<SetReview> Apply(string id)
     {
@@ -134,22 +229,25 @@ internal sealed partial class ChangeSets(DemoFiles files)
             lock (gate) entry = Lookup(id);
             if (entry.Review.Status != "Pending") return entry.Review;
             foreach (var change in entry.Changes) await Check(change);
-            files.SaveRecovery(id, new { entry.Review, entry.Originals });
+            
             var written = new List<string>();
             SetReview Mark(string status)
             {
                 var review = entry.Review with { Status = status, Written = written.ToArray() };
-                lock (gate) entries[id] = entry with { Review = review };
+                lock (gate) Save(entry with { Review = review });
                 return review;
             }
             Mark("Applying");
             try
             {
+                files.SaveRecovery(id, new { entry.Review, entry.Originals });
                 foreach (var change in entry.Changes)
                 {
-                    if (change.OriginalVersion == null) await files.Create(change.Name, change.Content);
+                    if (change.Content == null) files.RemoveReviewed(change.Name,change.OriginalVersion!);
+                    else if (change.OriginalVersion == null) await files.Create(change.Name, change.Content);
                     else files.Replace(change.Name, change.OriginalVersion, change.Content);
                     written.Add(change.Name);
+                    Mark("Applying");
                 }
                 return Mark("Applied");
             }

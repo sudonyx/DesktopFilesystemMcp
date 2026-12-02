@@ -93,10 +93,12 @@ public sealed partial class DemoFiles
     private readonly string root;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     internal ChangeSets Sets { get; }
-    public DemoFiles(string root)
+    public DemoFiles(string root, string? testStore = null)
     {
         this.root = Path.GetFullPath(root);
-        Sets = new ChangeSets(this);
+        var workspaceKey = EditPreviews.Hash(Path.TrimEndingDirectorySeparator(this.root).ToUpperInvariant());
+        Sets = new ChangeSets(this, testStore ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "KyoPrep","DesktopFilesystemMcp",".sets",workspaceKey));
         CheckAncestors();
         Directory.CreateDirectory(this.root);
         CheckAncestors();
@@ -187,6 +189,15 @@ public sealed partial class DemoFiles
         if (count > MaxBytes) throw new IOException("File exceeds the 1 MiB file limit.");
         return Utf8.GetString(buffer, 0, count);
     }
+    internal void RemoveReviewed(string name, string expectedHash)
+    {
+        var path = Resolve(name);
+        using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (source.Length > MaxBytes || Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(source)) != expectedHash)
+            throw new ArgumentException("Version conflict: " + name);
+        File.Delete(path);
+    }
+
     internal void Replace(string name, string expectedHash, string content)
     {
         var path = Resolve(name);

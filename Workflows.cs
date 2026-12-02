@@ -27,9 +27,8 @@ internal sealed partial class ChangeSets
 {
     internal (SetReview? Review, CheckResult? Check) WorkflowEvidence(string id)
     {
-        lock (gate)
-            return entries.TryGetValue(id, out var e) && e.Review.ExpiresAt > DateTimeOffset.UtcNow
-                ? (e.Review,e.LastCheck) : (null,null);
+        try { var entry = Lookup(id); return (entry.Review,entry.LastCheck); }
+        catch (ArgumentException) { return (null,null); }
     }
 }
 
@@ -119,8 +118,14 @@ public sealed partial class DemoFiles
         string note = "";
         if (step is "verify" or "review")
         {
-            var state = Sets.WorkflowEvidence(run.ChangeSetId!).Review?.Status;
+            var review = Sets.WorkflowEvidence(run.ChangeSetId!).Review;
+            var state = review?.Status;
             if (state == "Applied") step = "applied";
+            else if (state == "Superseded")
+            {
+                step = "stage";
+                note = $"Record the revised change-set ID {review!.SupersededBy} and verify that revision. ";
+            }
             else if (state != "Pending")
             {
                 // A recovery record indicates apply may have started before the server restarted.

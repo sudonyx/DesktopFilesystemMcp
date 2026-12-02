@@ -57,7 +57,7 @@ internal sealed partial class ChangeSets
                 if (staged.Remove(path, out var change))
                 {
                     if (change.OriginalVersion != EditPreviews.Hash(original)) throw new ArgumentException($"Conflict: {path}");
-                    Add(path, change.Content);
+                    if (change.Content != null) Add(path, change.Content);
                 }
                 else Add(path, original);
             }
@@ -65,7 +65,7 @@ internal sealed partial class ChangeSets
             {
                 if (change.OriginalVersion != null) throw new ArgumentException($"Missing original: {change.Name}");
                 files.CheckNew(change.Name);
-                Add(change.Name.Replace('\\','/'), change.Content);
+                Add(change.Name.Replace('\\','/'), change.Content!);
             }
         }
         archive.Position = 0;
@@ -91,8 +91,8 @@ internal sealed partial class ChangeSets
             var result = await ContainerCheck.Run(id, hash, check, image, command, snapshot, token);
             lock (gate)
             {
-                if (entries.TryGetValue(id, out var entry))
-                    entries[id] = entry with { LastCheck = result };
+                var entry = Lookup(id);
+                if (entry.Review.Status == "Pending") Save(entry with { LastCheck = result });
             }
             return result;
         }
@@ -157,4 +157,3 @@ internal static class ContainerCheck
         }
     }
 }
-

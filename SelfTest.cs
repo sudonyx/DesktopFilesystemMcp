@@ -3,7 +3,7 @@ internal static class SelfTest
     public static async Task Run()
     {
         var root = Path.Combine(Path.GetTempPath(), "desktop-mcp-test-" + Guid.NewGuid().ToString("N"));
-        var files = new DemoFiles(root);
+        var files = new DemoFiles(root, Path.Combine(root,".test-store"));
         try
         {
             await files.Create("hello.txt", "Fictional demo data");
@@ -46,15 +46,35 @@ internal static class SelfTest
             var workflow = await files.StartWorkflow(workflowId,"Implement a CLI flag","cargo-test");
             if (workflow.StepId != "inspect" || files.Next(workflowId).Revision != 0) throw new Exception("Read advanced workflow.");
             files.Complete(workflowId,"inspect",0,"Identified CLI and acceptance test",null);
-            var restarted = new DemoFiles(root);
+            var restarted = new DemoFiles(root, Path.Combine(root,".test-store"));
             var resumed = restarted.Complete(workflowId,"inspect",0,"Identified CLI and acceptance test",null);
             if (resumed.StepId != "stage" || resumed.Revision != 1) throw new Exception("Restart/retry lost progress.");
             await Reject(() => Task.FromResult(restarted.Complete(workflowId,"inspect",0,"conflicting outcome",null)));
             var draft = await restarted.Sets.Propose([new FileChange("workflow-test.rs","fn example() {}")]);
             restarted.Complete(workflowId,"stage",1,"Staged CLI",draft.Id);
             await Reject(() => Task.FromResult(restarted.Complete(workflowId,"verify",2,"claimed pass",null)));
-            if (new DemoFiles(root).Next(workflowId).StepId != "stage") throw new Exception("Missing proposal wasn't detected.");
+            if (new DemoFiles(root, Path.Combine(root,".test-store")).Next(workflowId).StepId != "verify") throw new Exception("Durable proposal missing on restart.");
             Console.WriteLine("PASS: durable workflow resume, retry, conflict and stale proposal handling.");
+            var db = Path.Combine(root,".test-store");
+            var baseSet = await files.Sets.Propose([new FileChange("hello.txt",OriginalVersion:EditPreviews.Hash("Fictional demo data"),
+                Replacements:[new("demo","sample")]),new FileChange("created.rs","// first")]);
+            var reopened = new DemoFiles(root,db);
+            var revision = await reopened.Sets.Propose([new FileChange("created.rs",OriginalVersion:EditPreviews.Hash("// first"),
+                Replacements:[new("first","second")])],baseSet.Id);
+            if (revision.Files.Length != 2 || revision.RevisionDiffs?.Length != 1 || reopened.Sets.Get(baseSet.Id).Status != "Superseded")
+                throw new Exception("Revision lineage or carry-forward failed.");
+            await reopened.Sets.Apply(revision.Id);
+            var inverse = await files.Sets.Revert(revision.Id);
+            if (!inverse.Files.Any(f=>f.Operation=="Remove") || await files.Read("created.rs")!="// second")
+                throw new Exception("Invalid inverse preview.");
+            files.Replace("created.rs",EditPreviews.Hash("// second"),"manual");
+            await Reject(()=>files.Sets.Apply(inverse.Id));
+            if (await files.Read("hello.txt")!="Fictional sample data") throw new Exception("Partial revert before conflict.");
+            files.Replace("created.rs",EditPreviews.Hash("manual"),"// second");
+            await files.Sets.Apply(inverse.Id);
+            if (File.Exists(Path.Combine(root,"created.rs")) || await files.Read("hello.txt")!="Fictional demo data")
+                throw new Exception("Inverse did not restore originals.");
+            Console.WriteLine("PASS: restart, targeted revision, carry-forward, revert conflict and successful restore.");
             await PreviewTests.Run(files, root);
             await ProtocolTest.Run(files);
             Console.WriteLine("PASS: file round trip, create-only writes, path/device/stream rejection, byte limits and invalid UTF-8.");
