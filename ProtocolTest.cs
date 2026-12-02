@@ -21,7 +21,7 @@ internal static class ProtocolTest
             await using var transport = new HttpClientTransport(new() { Endpoint = new Uri(address + "/mcp") });
             await using var client = await McpClient.CreateAsync(transport);
             var tools = await client.ListToolsAsync();
-            if (!tools.Select(tool => tool.Name).Order().SequenceEqual(new[] { "apply_change_set", "apply_edit", "create_file", "get_change_set", "get_edit_proposal", "list_files", "propose_change_set", "propose_edit", "propose_replacement", "read_file", "search_code" }))
+            if (!tools.Select(tool => tool.Name).Order().SequenceEqual(new[] { "apply_change_set", "apply_edit", "check_change_set", "create_file", "get_change_set", "get_edit_proposal", "list_files", "propose_change_set", "propose_edit", "propose_replacement", "read_file", "search_code" }))
                 throw new Exception("Unexpected discovery contract.");
             var created = await client.CallToolAsync("create_file", new Dictionary<string, object?> { ["name"] = "protocol.txt", ["content"] = "MCP round trip" });
             var read = await client.CallToolAsync("read_file", new Dictionary<string, object?> { ["name"] = "protocol.txt" });
@@ -63,6 +63,31 @@ internal static class ProtocolTest
             }
             async Task<ModelContextProtocol.Protocol.CallToolResult> Apply(string setId) =>
                 await client.CallToolAsync("apply_change_set", new Dictionary<string, object?> { ["id"] = setId });
+            if (Environment.GetEnvironmentVariable("DESKTOP_MCP_CONTAINER_TESTS") == "1")
+            {
+                async Task<string> VerifyFile(string folder, string path, string content, string check, string expected)
+                {
+                    var proposal = await files.Sets.Propose([new FileChange(path, content)]);
+                    var result = await client.CallToolAsync("check_change_set", new Dictionary<string, object?> {
+                        ["id"] = proposal.Id, ["checkName"] = check, ["directory"] = folder });
+                    var json = ((ModelContextProtocol.Protocol.TextContentBlock)result.Content.Single()).Text!;
+                    using var doc = System.Text.Json.JsonDocument.Parse(json);
+                    var fields = doc.RootElement.EnumerateObject().ToDictionary(x => x.Name,x => x.Value,StringComparer.OrdinalIgnoreCase);
+                    if (fields["status"].GetString() != expected || fields["changeSetId"].GetString() != proposal.Id)
+                        throw new Exception("Unexpected verification result: " + json);
+                    files.CheckNew(path);
+                    return fields["diagnostics"].GetString()!;
+                }
+                await files.Create("verify-rust/Cargo.toml", "[package]\nname='sample'\nversion='0.1.0'\nedition='2021'\n");
+                var failing = "#[test]\nfn addition() { assert_eq!(2 + 2, 5); }\n";
+                await VerifyFile("verify-rust","verify-rust/src/lib.rs", failing, "cargo-test", "Failed");
+                await VerifyFile("verify-rust","verify-rust/src/lib.rs","pub fn example() {}\n", "cargo-fmt", "Passed");
+                var passed = await VerifyFile("verify-rust","verify-rust/src/lib.rs", failing.Replace("2, 5", "2, 4"), "cargo-test", "Passed");
+                if (!passed.Contains("1 passed")) throw new Exception("Rust fixture did not execute.");
+                await files.Create("verify-net/Example.csproj","<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+                await VerifyFile("verify-net","verify-net/Example.cs","public class Example {}", "dotnet-build","Passed");
+                Console.WriteLine("PASS: isolated Rust failing/passing tests and .NET build over MCP; staged files stayed off disk.");
+            }
             var stale = await Stage();
             files.Replace("feature/src/main.rs", EditPreviews.Hash(await files.Read("feature/src/main.rs")), "fn main() { run(); } // manual edit");
             if ((await Apply(stale)).IsError != true || files.List("feature").Contains("feature/tests/dry_run.rs"))
@@ -82,3 +107,4 @@ internal static class ProtocolTest
         finally { await app.StopAsync(); }
     }
 }
+

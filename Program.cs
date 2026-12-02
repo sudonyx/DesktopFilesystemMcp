@@ -13,8 +13,23 @@ var builder = WebApplication.CreateBuilder(args);
 // This prototype deliberately cannot be published by changing ASPNETCORE_URLS.
 builder.WebHost.UseUrls("http://127.0.0.1:5290");
 builder.Configuration["AllowedHosts"] = "localhost;127.0.0.1";
-var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-    "KyoPrep", "DesktopFilesystemMcp", "files");
+string root;
+if (args.Length == 0)
+{
+    root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "KyoPrep", "DesktopFilesystemMcp", "files");
+}
+else if (args.Length == 2 && args[0] == "--workspace" &&
+    Path.IsPathFullyQualified(args[1]) && Directory.Exists(args[1]))
+{
+    root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(args[1]));
+}
+else
+{
+    Console.Error.WriteLine("Usage: DesktopFilesystemMcp [--workspace <existing absolute directory>]");
+    Environment.ExitCode = 2;
+    return;
+}
 builder.Services.AddSingleton(new DemoFiles(root));
 builder.Services.AddSingleton<EditPreviews>();
 builder.Services.AddMcpServer().WithHttpTransport().WithTools<FileTools>();
@@ -32,7 +47,7 @@ app.Use(async (context, next) =>
 });
 app.MapMcp("/mcp");
 app.MapGet("/health", () => Results.Ok(new { status = "local-demo-only" }));
-Console.WriteLine($"Demo files: {root}");
+Console.WriteLine($"Active workspace: {root}");
 await app.RunAsync();
 
 [McpServerToolType]
@@ -57,7 +72,7 @@ public sealed partial class FileTools(DemoFiles files, EditPreviews previews)
     public Task<EditProposal> ProposeReplacement(string name, string version, string findText, string replacement) =>
         previews.Target(name, version, findText, replacement);
 
-    [McpServerTool(Name = "propose_edit", ReadOnly = true), Description("Preview an edit to an existing demo text file. Supply the exact original content from read_file and the full proposed replacement. Returns a diff, hashes and an expiring preview ID. Does not edit files or grant approval.")]
+    [McpServerTool(Name = "propose_edit", ReadOnly = true), Description("Preview an edit to an existing workspace file. Supply the exact original content from read_file and the full proposed replacement. Returns a diff, hashes and an expiring preview ID. Does not edit files or grant approval.")]
     public Task<EditProposal> ProposeEdit(string name, string originalContent, string proposedContent) => previews.Propose(name, originalContent, proposedContent);
 
     [McpServerTool(Name = "get_edit_proposal", ReadOnly = true), Description("Retrieve a preview by ID for ten minutes after creation, and check whether its original file has changed. No write or approval is performed.")]

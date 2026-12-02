@@ -12,13 +12,19 @@ dotnet run --project services/DesktopFilesystemMcp
 
 The server listens only at `http://127.0.0.1:5290/mcp` (Streamable HTTP). Stop with Ctrl+C. Use an MCP client that supports Streamable HTTP, such as MCP Inspector. Browser-origin requests are rejected deliberately; use Inspector's server-side proxy transport, not a browser direct connection.
 
-Files live under:
+Without a workspace argument, files live under:
 
 ```text
 %LOCALAPPDATA%\KyoPrep\DesktopFilesystemMcp\files
 ```
 
-The folder is created on startup and survives restarts. Put only fictional demo data there. The root and port are fixed in this initial prototype; environment URL settings cannot open another listening interface.
+To use an existing project, pass its absolute path at startup:
+
+```powershell
+dotnet run --project services/DesktopFilesystemMcp -- --workspace 'C:\Users\joshw\code\my-rust-project'
+```
+
+Confirm the active workspace printed in the terminal. The selected folder is the scope for all connected clients, including reads and writes, and change-set recovery records are saved in its `.change-recovery` subfolder. Keep credentials outside the selected tree and exclude recovery records from version control. Restart with a different path to switch projects. Pending proposals expire on restart. The tunnel continues to use the same local endpoint.
 
 ## Tools
 
@@ -76,3 +82,19 @@ Stage a feature with `propose_change_set`. Supply a list of paths and their full
 
 Apply checks every path before writing and checks again at each write. A concurrent filesystem change or disk failure during the write phase can leave a partial result. Inspect the receipt and compare disk contents against the original/proposed hashes before recovery. Before writing, the server saves the original contents (null for a new file) and reviewed paths/hashes under `.change-recovery/<id>.json` inside the dedicated folder. Recovery records persist on disk, including after successful applies, and can be removed manually after review. After a restart use this record for manual recovery. A set ID grants access to the stored operation to clients that can call the apply tool; configure client confirmation if required.
 
+
+## Verify a pending change set
+
+Use `check_change_set(id, checkName, directory)` before applying. Choose `cargo-test`, `cargo-fmt`, `dotnet-build` or `dotnet-test`. Select the project root containing the manifest and every staged path. Omitting directory selects the entire workspace. The result includes proposal ID, SHA-256 of the exact archive tested, image tag, status, exit code and bounded output. Passed indicates a zero command exit; consult test counts when checking test coverage.
+
+The runner includes files visible to the MCP server, overlays the proposed contents, and streams the copy to a non-root Linux container with no host mount or network. Projects requiring excluded inputs, Windows APIs, or dependencies unavailable offline can fail. Checks run one at a time for up to two minutes, with at most 1,000 input files and approximately 16 MiB of archive data. A check is a point-in-time observation. Apply still checks affected files independently.
+
+Prepare Docker Desktop in Linux-container mode. From this service directory:
+
+```powershell
+docker pull rust:1
+docker pull mcr.microsoft.com/dotnet/sdk:10.0
+Get-Content Dockerfile.rustfmt -Raw | docker build -t desktop-mcp-rustfmt:local -
+```
+
+For the container integration tests, set `DESKTOP_MCP_CONTAINER_TESTS=1` in the environment and run the project's self-test.

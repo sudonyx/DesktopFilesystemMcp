@@ -76,7 +76,7 @@ public sealed partial class DemoFiles
     }
 }
 
-internal sealed class ChangeSets(DemoFiles files)
+internal sealed partial class ChangeSets(DemoFiles files)
 {
     private sealed record Entry(SetReview Review, FileChange[] Changes, string?[] Originals);
     private readonly Dictionary<string, Entry> entries = new();
