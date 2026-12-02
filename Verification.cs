@@ -88,7 +88,13 @@ internal sealed partial class ChangeSets
             using var snapshot = await Snapshot(id, directory, token);
             var hash = Convert.ToHexString(SHA256.HashData(snapshot));
             snapshot.Position = 0;
-            return await ContainerCheck.Run(id, hash, check, image, command, snapshot, token);
+            var result = await ContainerCheck.Run(id, hash, check, image, command, snapshot, token);
+            lock (gate)
+            {
+                if (entries.TryGetValue(id, out var entry))
+                    entries[id] = entry with { LastCheck = result };
+            }
+            return result;
         }
         finally { checker.Release(); }
     }

@@ -98,3 +98,11 @@ Get-Content Dockerfile.rustfmt -Raw | docker build -t desktop-mcp-rustfmt:local 
 ```
 
 For the container integration tests, set `DESKTOP_MCP_CONTAINER_TESTS=1` in the environment and run the project's self-test.
+
+## Resume a feature workflow
+
+Ask ChatGPT to call `start_workflow` with a fresh GUID, the feature and acceptance criteria, and a check such as `cargo-test`. Keep the returned workflow ID. From another chat connected to the same workspace, ask it to call `get_next_step` with that ID and continue until review. Reading is repeatable. Each `complete_step` includes the step ID, revision and outcome. Repeat the identical arguments if delivery is uncertain. A competing completion must reload the current step.
+
+The built-in sequence is inspect, stage, verify and review. Optionally copy the service's `workflow.example.md` to `workflow.md` at the project root, retaining the four tagged headings. The server pins that version for each new run. Provide a live change-set ID when completing stage. Verify uses the last server check on that proposal; a failure returns to staging and a pass stops at review. Applying a proposal remains a separate tool call.
+
+Run records persist as JSON under `.mcp-workflows` in this workspace; exclude it from source control. Outcomes are progress notes, so avoid putting credentials in them. After a restart or expiry, a missing pending proposal must be staged and checked again. If an apply may have started, inspect its recovery record before repeating work. Concurrent completions can encounter a temporary file lock; retry with the same arguments.

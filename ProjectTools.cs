@@ -78,7 +78,7 @@ public sealed partial class DemoFiles
 
 internal sealed partial class ChangeSets(DemoFiles files)
 {
-    private sealed record Entry(SetReview Review, FileChange[] Changes, string?[] Originals);
+    private sealed record Entry(SetReview Review, FileChange[] Changes, string?[] Originals, CheckResult? LastCheck = null);
     private readonly Dictionary<string, Entry> entries = new();
     private readonly object gate = new();
     private readonly SemaphoreSlim applying = new(1);

@@ -21,7 +21,7 @@ internal static class ProtocolTest
             await using var transport = new HttpClientTransport(new() { Endpoint = new Uri(address + "/mcp") });
             await using var client = await McpClient.CreateAsync(transport);
             var tools = await client.ListToolsAsync();
-            if (!tools.Select(tool => tool.Name).Order().SequenceEqual(new[] { "apply_change_set", "apply_edit", "check_change_set", "create_file", "get_change_set", "get_edit_proposal", "list_files", "propose_change_set", "propose_edit", "propose_replacement", "read_file", "search_code" }))
+            if (!tools.Select(tool => tool.Name).Order().SequenceEqual(new[] { "apply_change_set", "apply_edit", "check_change_set", "complete_step", "create_file", "get_change_set", "get_edit_proposal", "get_next_step", "list_files", "propose_change_set", "propose_edit", "propose_replacement", "read_file", "search_code", "start_workflow" }))
                 throw new Exception("Unexpected discovery contract.");
             var created = await client.CallToolAsync("create_file", new Dictionary<string, object?> { ["name"] = "protocol.txt", ["content"] = "MCP round trip" });
             var read = await client.CallToolAsync("read_file", new Dictionary<string, object?> { ["name"] = "protocol.txt" });
@@ -75,6 +75,13 @@ internal static class ProtocolTest
                     var fields = doc.RootElement.EnumerateObject().ToDictionary(x => x.Name,x => x.Value,StringComparer.OrdinalIgnoreCase);
                     if (fields["status"].GetString() != expected || fields["changeSetId"].GetString() != proposal.Id)
                         throw new Exception("Unexpected verification result: " + json);
+                    var workflowId = Guid.NewGuid().ToString();
+                    await files.StartWorkflow(workflowId,"Verify fixture",check);
+                    files.Complete(workflowId,"inspect",0,"Fixture inspected",null);
+                    files.Complete(workflowId,"stage",1,"Fixture staged",proposal.Id);
+                    var view = files.Complete(workflowId,"verify",2,"Recorded actual check",null);
+                    if (view.StepId != (expected == "Passed" ? "review" : "stage") || view.History.Last().CheckStatus != expected)
+                        throw new Exception("Workflow ignored real verification result.");
                     files.CheckNew(path);
                     return fields["diagnostics"].GetString()!;
                 }
