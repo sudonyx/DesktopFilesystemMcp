@@ -6,6 +6,23 @@ internal static class SelfTest
         var files = new DemoFiles(root, Path.Combine(root,".test-store"));
         try
         {
+            var profile = Path.Combine(root, ".test-profile");
+            var legacy = Path.Combine(profile, "KyoPrep", "DesktopFilesystemMcp", ".sets", "workspace");
+            var expected = Path.Combine(profile, "DesktopFilesystemMcp", ".sets", "workspace");
+            Directory.CreateDirectory(legacy);
+            File.WriteAllText(Path.Combine(legacy, "record.json"), "{}");
+            if (DemoFiles.ResolveChangeSetStore(profile, "workspace") != expected || Directory.Exists(legacy) ||
+                File.ReadAllText(Path.Combine(expected, "record.json")) != "{}" ||
+                DemoFiles.ResolveChangeSetStore(profile, "workspace") != expected)
+                throw new Exception("Change-set store migration or reopen failed.");
+            Directory.CreateDirectory(legacy);
+            try
+            {
+                DemoFiles.ResolveChangeSetStore(profile, "workspace");
+                throw new Exception("Conflicting change-set stores were accepted.");
+            }
+            catch (IOException) when (Directory.Exists(legacy) && Directory.Exists(expected)) { }
+
             await files.Create("hello.txt", "Fictional demo data");
             if (await files.Read("hello.txt") != "Fictional demo data" || !files.List().SequenceEqual(new[] { "hello.txt" }))
                 throw new Exception("Round trip failed.");

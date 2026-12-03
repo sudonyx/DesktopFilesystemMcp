@@ -123,12 +123,31 @@ public sealed partial class DemoFiles
         RequireReview = requireReview;
         this.root = Path.GetFullPath(root);
         var workspaceKey = EditPreviews.Hash(Path.TrimEndingDirectorySeparator(this.root).ToUpperInvariant());
-        Sets = new ChangeSets(this, testStore ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "KyoPrep","DesktopFilesystemMcp",".sets",workspaceKey));
+        Sets = new ChangeSets(this, testStore ?? ResolveChangeSetStore(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), workspaceKey));
         CheckAncestors();
         Directory.CreateDirectory(this.root);
         CheckAncestors();
     }
+    internal static string ResolveChangeSetStore(string localAppData, string workspaceKey)
+    {
+        var relativePath = Path.Combine("DesktopFilesystemMcp", ".sets", workspaceKey);
+        var destination = Path.Combine(localAppData, relativePath);
+        var legacy = Path.Combine(localAppData, "KyoPrep", relativePath);
+        if (!Directory.Exists(legacy)) return destination;
+
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        try
+        {
+            Directory.Move(legacy, destination);
+        }
+        catch (IOException) when (!Directory.Exists(legacy) && Directory.Exists(destination))
+        {
+            // Another process migrated this workspace first.
+        }
+        return destination;
+    }
+
     private void CheckAncestors()
     {
         for (var directory = new DirectoryInfo(root); directory is not null; directory = directory.Parent)
