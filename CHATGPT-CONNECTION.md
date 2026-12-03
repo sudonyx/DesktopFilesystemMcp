@@ -16,13 +16,13 @@ If the page or required permissions are unavailable, stop here and resolve acces
 Terminal 1, from the repository root:
 
 ```powershell
-dotnet run --project services/DesktopFilesystemMcp
+dotnet run --project DesktopFilesystemMcp.csproj
 ```
 
 Terminal 2, from the repository root:
 
 ```powershell
-.\services\DesktopFilesystemMcp\connect-chatgpt.ps1 `
+.\connect-chatgpt.ps1 `
     -TunnelId 'YOUR_COMPLETE_TUNNEL_ID' `
     -TunnelClientPath 'C:\path\to\tunnel-client.exe'
 ```

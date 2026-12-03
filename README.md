@@ -7,7 +7,7 @@ A standalone .NET 10 MCP server for a first desktop-file demonstration. It does 
 From the repository root:
 
 ```powershell
-dotnet run --project services/DesktopFilesystemMcp
+dotnet run --project DesktopFilesystemMcp.csproj
 ```
 
 The server listens only at `http://127.0.0.1:5290/mcp` (Streamable HTTP). Stop with Ctrl+C. Use an MCP client that supports Streamable HTTP, such as MCP Inspector. Browser-origin requests are rejected deliberately; use Inspector's server-side proxy transport, not a browser direct connection.
@@ -21,7 +21,7 @@ Without a workspace argument, files live under:
 To use an existing project, pass its absolute path at startup:
 
 ```powershell
-dotnet run --project services/DesktopFilesystemMcp -- --workspace 'C:\Users\joshw\code\my-rust-project'
+dotnet run --project DesktopFilesystemMcp.csproj -- --workspace 'C:\Users\joshw\code\my-rust-project'
 ```
 
 Confirm the active workspace printed in the terminal. The selected folder is the scope for all connected clients, including reads and writes, and change-set recovery records are saved in its `.change-recovery` subfolder. Keep credentials outside the selected tree and exclude recovery records from version control. Restart with a different path to switch projects. Single-file previews expire on restart; multi-file change sets survive. The tunnel continues to use the same local endpoint.
@@ -47,7 +47,7 @@ Example sequence in an MCP client:
 ## Tests
 
 ```powershell
-dotnet run --project services/DesktopFilesystemMcp -- --self-test
+dotnet run --project DesktopFilesystemMcp.csproj -- --self-test
 ```
 
 Uses an isolated temporary directory and a temporary loopback HTTP server. Tests real MCP discovery and create/read calls, overwrite rejection, invalid filenames, byte limits and UTF-8 validation. It deletes only its own generated test directory.
